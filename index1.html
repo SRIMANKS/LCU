@@ -807,7 +807,7 @@
             <div class="ph-section-label">Cluster Spawn</div>
             <div class="ph-row">
               <div class="ph-label-row">
-                <span class="ph-label">Cluster Spacing</span
+                <span class="ph-label">Cluster H-Spread</span
                 ><span class="ph-val" id="pv-spreadX">550</span>
               </div>
               <input
@@ -1595,18 +1595,32 @@
           });
         }
 
+        // Start with the original world scale. Fitting the spawn line would
+        // zoom far out and keep the final graph compressed on screen.
+        if (!layout.hasCachedPositions) {
+          d3.select(canvas).interrupt().call(
+            canvas._zoom.transform,
+            d3.zoomIdentity.translate(W / 2, H / 2),
+          );
+        }
+        let fitOnEnd = true;
+        const initialTransform = transform;
+
         simulation.on("tick", () => {
           savePositions();
-          if (!edgesReady && simulation.alpha() < 0.15) edgesReady = true;
+          if (!edgesReady && simulation.alpha() < 0.08) edgesReady = true;
           redraw();
         }).on("end", () => {
           savePositions();
           edgesReady = true;
+          if (fitOnEnd && transform === initialTransform && !isDraggingNode) {
+            autoFit(false);
+          }
+          fitOnEnd = false;
           redraw();
         });
 
         savePositions();
-        autoFit(false);
         redraw();
       }
 

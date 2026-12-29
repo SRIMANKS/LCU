@@ -1423,18 +1423,32 @@
           });
         }
 
+        // Start with the original world scale. Fitting the spawn line would
+        // zoom far out and keep the final graph compressed on screen.
+        if (!layout.hasCachedPositions) {
+          d3.select(canvas).interrupt().call(
+            canvas._zoom.transform,
+            d3.zoomIdentity.translate(W / 2, H / 2),
+          );
+        }
+        let fitOnEnd = !layout.hasCachedPositions;
+        const initialTransform = transform;
+
         simulation.on("tick", () => {
           savePositions();
-          if (!edgesReady && simulation.alpha() < 0.15) edgesReady = true;
+          if (!edgesReady && simulation.alpha() < 0.08) edgesReady = true;
           redraw();
         }).on("end", () => {
           savePositions();
           edgesReady = true;
+          if (fitOnEnd && transform === initialTransform && !isDraggingNode) {
+            autoFit(false);
+          }
+          fitOnEnd = false;
           redraw();
         });
 
         savePositions();
-        if (!layout.hasCachedPositions) autoFit(false);
         redraw();
       }
 
@@ -1591,7 +1605,7 @@
         // Nodes
         simNodes.forEach((n) => {
           const [sx, sy] = worldToScreen(n.x, n.y);
-          const r = Math.max(1.5, n._r * Math.min(2, transform.k * 0.8));
+          const r = n._r * Math.max(0.5, Math.min(2, transform.k * 0.8));
           const margin = Math.max(24, r * 4);
           if (sx < -margin || sx > W + margin || sy < -margin || sy > H + margin) return;
           const isHov = hovId === n.id;
