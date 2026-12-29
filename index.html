@@ -6,6 +6,7 @@
     <title>leetGraph — Problem Graph</title>
     <link rel="icon" type="image/png" href="../node.png" />
     <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="graph-layout.js"></script>
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
       rel="stylesheet"
@@ -1276,7 +1277,7 @@
             .querySelectorAll(".d-chip")
             .forEach((c) => c.classList.remove("active"));
           document.querySelector(".d-chip.all").classList.add("active");
-          // Clear cached positions so horizontal spawn re-applies
+          // Clear cached positions so the initial layout re-applies
           allNodes.forEach((n) => {
             n._sx = undefined;
             n._sy = undefined;
@@ -1400,205 +1401,44 @@
       }
 
       function runSimulation() {
-        edgesReady = false;
-        if (simulation) {
-          simulation.stop();
-          simulation = null;
-        }
+        if (simulation) simulation.stop();
+        simulation = null;
         if (!visNodes.length) {
+          simNodes = [];
+          simLinks = [];
           redraw();
           return;
         }
 
-        // ── Build community membership maps (O(n), done once) ─────────
-        const visCommMap = {}; // commId → [nodeIds]
-        const nodeCommId = {}; // nodeId → commId  (fast lookup)
-        visNodes.forEach((n) => {
-          const cid = String(n.community);
-          nodeCommId[n.id] = cid;
-          if (!visCommMap[cid]) visCommMap[cid] = [];
-          visCommMap[cid].push(n.id);
-        });
-        const commIds = Object.keys(visCommMap);
-        const numComms = commIds.length;
+        const layout = createGraphLayout(visNodes, visEdges, PHYS);
+        simNodes = layout.nodes;
+        simLinks = layout.links;
+        simulation = layout.simulation;
+        edgesReady = layout.hasCachedPositions;
 
-        // ── Spawn clusters on a horizontal axis with slight vertical spread ──
-        const SPREAD_X = PHYS.spreadX;
-        const SPREAD_Y = PHYS.spreadY;
-        const INTRA_SPREAD = PHYS.intraSpread;
-
-        const commAnchor = {};
-        commIds.forEach((cid, idx) => {
-          const ax = (idx - (numComms - 1) / 2) * SPREAD_X;
-          const ay = (Math.random() - 0.5) * SPREAD_Y;
-          commAnchor[cid] = { ax, ay };
-        });
-
-        simNodes = visNodes.map((n) => {
-          const cid = String(n.community);
-          const anchor = commAnchor[cid] || { ax: 0, ay: 0 };
-          return {
-            ...n,
-            x: n._sx ?? anchor.ax + (Math.random() - 0.5) * INTRA_SPREAD,
-            y: n._sy ?? anchor.ay + (Math.random() - 0.5) * INTRA_SPREAD,
-          };
-        });
-
-        // Pre-build fast id→simNode index
-        const idToSimIdx = {};
-        simNodes.forEach((n, i) => {
-          idToSimIdx[n.id] = i;
-        });
-
-        // Pre-build per-edge community membership (O(edges), done once)
-        simLinks = visEdges
-          .map((e) => ({
-            source: idToSimIdx[e.source],
-            target: idToSimIdx[e.target],
-            _inter: nodeCommId[e.source] !== nodeCommId[e.target],
-          }))
-          .filter((l) => l.source !== undefined && l.target !== undefined);
-
-        // Build per-simNode community index (array position → cid string)
-        // Used inside tick forces without any map/find calls
-        const simNodeCid = simNodes.map((n) => String(n.community));
-
-        // ── Custom force: inter-community centroid repulsion/attraction ─
-        // O(communities² + nodes) per tick — safe for ~20-50 communities
-        function forceCommunityLayout(alpha) {
-          // 1. Accumulate centroids (O(n))
-          const cx = {},
-            cy = {},
-            cnt = {};
-          for (let i = 0; i < simNodes.length; i++) {
-            const cid = simNodeCid[i];
-            const n = simNodes[i];
-            cx[cid] = (cx[cid] || 0) + n.x;
-            cy[cid] = (cy[cid] || 0) + n.y;
-            cnt[cid] = (cnt[cid] || 0) + 1;
-          }
-          const centX = {},
-            centY = {};
-          for (const cid of commIds) {
-            if (!cnt[cid]) continue;
-            centX[cid] = cx[cid] / cnt[cid];
-            centY[cid] = cy[cid] / cnt[cid];
-          }
-
-          // 2. Compute per-community force delta (O(communities²))
-          const fdx = {},
-            fdy = {};
-          commIds.forEach((cid) => {
-            fdx[cid] = 0;
-            fdy[cid] = 0;
+        function savePositions() {
+          simNodes.forEach((n, i) => {
+            visNodes[i]._sx = n.x;
+            visNodes[i]._sy = n.y;
           });
-
-          const REPEL_STR = PHYS.repelStr;
-          const REPEL_MAX_D = PHYS.repelMaxD;
-          const ATTRACT_THRESH = PHYS.attractThresh;
-          const ATTRACT_STR = PHYS.attractStr;
-          const COHESION_STR = PHYS.cohesionStr;
-          const COHESION_THRESH = PHYS.cohesionThresh;
-
-          for (let i = 0; i < commIds.length; i++) {
-            for (let j = i + 1; j < commIds.length; j++) {
-              const a = commIds[i],
-                b = commIds[j];
-              if (centX[a] === undefined || centX[b] === undefined) continue;
-              const dx = centX[b] - centX[a];
-              const dy = centY[b] - centY[a];
-              const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-
-              let forceX, forceY;
-              if (dist < ATTRACT_THRESH) {
-                // Repel communities apart
-                const d = Math.min(dist, REPEL_MAX_D);
-                const s = (REPEL_STR / (d * d)) * alpha;
-                forceX = (dx / dist) * s;
-                forceY = (dy / dist) * s;
-                fdx[a] -= forceX;
-                fdy[a] -= forceY;
-                fdx[b] += forceX;
-                fdy[b] += forceY;
-              } else {
-                // Attract back if communities drifted too far
-                const over = dist - ATTRACT_THRESH;
-                const s = over * ATTRACT_STR * alpha;
-                forceX = (dx / dist) * s;
-                forceY = (dy / dist) * s;
-                fdx[a] += forceX;
-                fdy[a] += forceY;
-                fdx[b] -= forceX;
-                fdy[b] -= forceY;
-              }
-            }
-          }
-
-          // 3. Apply community force + individual cohesion to nodes (O(n))
-          for (let i = 0; i < simNodes.length; i++) {
-            const n = simNodes[i];
-            const cid = simNodeCid[i];
-
-            // Community-wide push/pull
-            n.vx += fdx[cid] || 0;
-            n.vy += fdy[cid] || 0;
-
-            // Cohesion: pull node toward its community centroid if too far out
-            if (centX[cid] !== undefined) {
-              const dx = centX[cid] - n.x;
-              const dy = centY[cid] - n.y;
-              const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-              if (dist > COHESION_THRESH) {
-                const s = (dist - COHESION_THRESH) * COHESION_STR * alpha;
-                n.vx += (dx / dist) * s;
-                n.vy += (dy / dist) * s;
-              }
-            }
-          }
         }
 
-        simulation = d3
-          .forceSimulation(simNodes)
-          // Cross-community edges pull similar-topic clusters gently together
-          .force(
-            "link",
-            d3
-              .forceLink(simLinks)
-              .distance((l) => (l._inter ? PHYS.linkDistInter : 65))
-              .strength((l) => (l._inter ? PHYS.linkStrInter : 0.3)),
-          )
-          // Light global repulsion to prevent node pile-ups (barnes-hut, efficient)
-          .force(
-            "charge",
-            d3.forceManyBody().strength(PHYS.chargeStr).distanceMax(280),
-          )
-          // Soft gravity to keep the whole graph centred
-          .force("center", d3.forceCenter(0, 0).strength(0.01))
-          // Collision gives intra-cluster spacing without O(n²) math
-          .force(
-            "collide",
-            d3.forceCollide((d) => d._r + PHYS.collidePad).strength(0.85),
-          )
-          // Community-level repulsion/attraction (efficient centroid-based)
-          .force("community", forceCommunityLayout)
-          .alphaDecay(0.014)
-          .velocityDecay(0.4)
-          .on("tick", () => {
-            simNodes.forEach((n) => {
-              nodeMap[n.id]._sx = n.x;
-              nodeMap[n.id]._sy = n.y;
-            });
-            // Delay expensive edge rendering until layout calms down.
-            if (!edgesReady && simulation.alpha() < 0.08) edgesReady = true;
-            redraw();
-          })
-          .on("end", () => {
-            edgesReady = true;
-            redraw();
-          });
+        simulation.on("tick", () => {
+          savePositions();
+          if (!edgesReady && simulation.alpha() < 0.15) edgesReady = true;
+          redraw();
+        }).on("end", () => {
+          savePositions();
+          edgesReady = true;
+          redraw();
+        });
+
+        savePositions();
+        if (!layout.hasCachedPositions) autoFit(false);
+        redraw();
       }
 
-      function autoFit() {
+      function autoFit(animate = true) {
         if (!simNodes.length) return;
         const xs = simNodes.map((n) => n.x);
         const ys = simNodes.map((n) => n.y);
@@ -1611,15 +1451,14 @@
         const scale = Math.min(W / rangeX, H / rangeY, 1.2) * 0.88;
         const midX = (minX + maxX) / 2,
           midY = (minY + maxY) / 2;
-        d3.select(canvas)
-          .transition()
-          .duration(800)
-          .call(
-            canvas._zoom.transform,
-            d3.zoomIdentity
-              .translate(W / 2 - midX * scale, H / 2 - midY * scale)
-              .scale(scale),
-          );
+        const selection = d3.select(canvas).interrupt();
+        const view = animate ? selection.transition().duration(800) : selection;
+        view.call(
+          canvas._zoom.transform,
+          d3.zoomIdentity
+            .translate(W / 2 - midX * scale, H / 2 - midY * scale)
+            .scale(scale),
+        );
       }
 
       // ══════════════════════════════════════════════════════════════
@@ -1630,6 +1469,14 @@
       }
 
       function redraw() {
+        if (animFrame !== null) return;
+        animFrame = requestAnimationFrame(() => {
+          animFrame = null;
+          drawGraph();
+        });
+      }
+
+      function drawGraph() {
         ctx.save();
         ctx.clearRect(0, 0, W, H);
 
@@ -1671,8 +1518,8 @@
         const activeSet = activeNeighbours || new Set();
         if (edgesReady) {
           simLinks.forEach((l) => {
-            const src = simNodes[l.source.index ?? l.source];
-            const tgt = simNodes[l.target.index ?? l.target];
+            const src = l.source;
+            const tgt = l.target;
             if (!src || !tgt) return;
 
             const [x1, y1] = worldToScreen(src.x, src.y);
@@ -1702,6 +1549,11 @@
 
             // Gradient: source node colour → target node colour
             const isHighlit = touchesActive || nbNb;
+            const margin = isHighlit && l._inter ? 60 : 3;
+            if (
+              Math.max(x1, x2) < -margin || Math.min(x1, x2) > W + margin ||
+              Math.max(y1, y2) < -margin || Math.min(y1, y2) > H + margin
+            ) return;
             if (isHighlit) {
               const grad = ctx.createLinearGradient(x1, y1, x2, y2);
               grad.addColorStop(0, src._color || "#58a6ff");
@@ -1739,7 +1591,9 @@
         // Nodes
         simNodes.forEach((n) => {
           const [sx, sy] = worldToScreen(n.x, n.y);
-          const r = n._r * Math.max(0.5, Math.min(2, transform.k * 0.8));
+          const r = Math.max(1.5, n._r * Math.min(2, transform.k * 0.8));
+          const margin = Math.max(24, r * 4);
+          if (sx < -margin || sx > W + margin || sy < -margin || sy > H + margin) return;
           const isHov = hovId === n.id;
           const isSel = selId === n.id;
           const isActiveNeighbour = activeSet.has(n.id);
