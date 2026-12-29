@@ -14,34 +14,20 @@ function createGraphLayout(visibleNodes, visibleEdges, physics) {
   );
 
   if (!hasCachedPositions) {
-    // Pack size-aware communities in two dimensions. Singletons only need
-    // space for one node, even when thousands are present in the catalog.
-    for (const cluster of clusters) {
-      const area = d3.sum(
-        cluster.members,
-        (node) => (node._r + physics.collidePad) ** 2,
-      );
-      const singleton = cluster.members.length === 1;
-      cluster.spawnRadius = singleton
-        ? Math.sqrt(area)
-        : Math.max(physics.intraSpread / 2, Math.sqrt(area) * 1.3);
-      const padding = physics.spreadX / (singleton ? 80 : 25);
-      cluster.r = cluster.spawnRadius + Math.max(4, padding);
-    }
-    d3.packSiblings(clusters.sort((a, b) => b.r - a.r));
-
-    for (const cluster of clusters) {
+    // Preserve the established horizontal community layout while keeping
+    // initial positions compact within each community.
+    clusters.forEach((cluster, index) => {
+      cluster.x = (index - (clusters.length - 1) / 2) * physics.spreadX;
+      cluster.y = (Math.random() - 0.5) * physics.spreadY;
       const jitterY = (Math.random() - 0.5) * physics.spreadY;
       cluster.members.forEach((node, i) => {
         if (Number.isFinite(node.x) && Number.isFinite(node.y)) return;
         const angle = i * Math.PI * (3 - Math.sqrt(5));
-        const radius = cluster.members.length === 1
-          ? 0
-          : cluster.spawnRadius * Math.sqrt((i + 0.5) / cluster.members.length);
+        const radius = (Math.random() - 0.5) * physics.intraSpread;
         node.x = cluster.x + Math.cos(angle) * radius;
         node.y = cluster.y + jitterY + Math.sin(angle) * radius;
       });
-    }
+    });
   }
 
   const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -119,7 +105,7 @@ function createGraphLayout(visibleNodes, visibleEdges, physics) {
     .force("community", forceCommunityLayout)
     .alpha(hasCachedPositions ? 0.35 : 1)
     .alphaMin(0.02)
-    .alphaDecay(0.06)
+    .alphaDecay(0.014)
     .velocityDecay(0.4);
 
   return { nodes, links, simulation, hasCachedPositions };
